@@ -1,0 +1,62 @@
+name: DittoDesk iOS · 未簽署測試版
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+  ios:
+    needs: bridge
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - run: brew install nasm yasm
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+      - name: 套用上游 Flutter 修正
+        run: git -C "$FLUTTER_ROOT" apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgGitCommitId: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+          doNotCache: true
+      - run: '$VCPKG_ROOT/vcpkg install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"'
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: '1.75'
+          targets: aarch64-apple-ios
+          components: rustfmt
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: bridge-artifact
+          path: ./
+      - run: cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+      - name: 建置與檢查未簽署 IPA
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter build ios --release --no-codesign
+          mkdir Payload
+          ditto build/ios/iphoneos/Runner.app Payload/Runner.app
+          test -x Payload/Runner.app/Runner
+          plutil -lint Payload/Runner.app/Info.plist
+          /usr/bin/ditto -c -k --keepParent Payload RustDesk-unsigned.ipa
+          unzip -tq RustDesk-unsigned.ipa
+          shasum -a 256 RustDesk-unsigned.ipa > SHA256.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RustDesk-iOS-unsigned
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            flutter/RustDesk-unsigned.ipa
+            flutter/SHA256.txt
